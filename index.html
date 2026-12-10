@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dragon Snake</title>
+<style>
+  :root {
+    --bg: #120f0d;
+    --panel: #1d1a16;
+    --grid: #24201b;
+    --accent: #ff8a1f;
+    --text: #f4ece2;
+    --muted: #a8998a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: Arial, Helvetica, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px;
+    user-select: none;
+    touch-action: none;
+  }
+  header {
+    width: min(92vw, 520px);
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  h1 { margin: 0; font-size: 22px; letter-spacing: 1px; }
+  .scores { display: flex; gap: 14px; font-size: 15px; color: var(--muted); }
+  .scores b { color: var(--text); }
+  #fire.ready { color: var(--accent); }
+  .board { position: relative; width: min(92vw, 520px); aspect-ratio: 1; }
+  canvas {
+    width: 100%; height: 100%;
+    display: block;
+    background: var(--panel);
+    border-radius: 10px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.5);
+  }
+  .overlay {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 10px;
+    background: rgba(18, 15, 13, .8);
+    border-radius: 10px;
+    text-align: center;
+    padding: 16px;
+  }
+  .overlay.hidden { display: none; }
+  .overlay h2 { margin: 0; font-size: 28px; }
+  .overlay p { margin: 0; color: var(--muted); line-height: 1.5; max-width: 360px; }
+  button {
+    font: inherit; font-weight: bold;
+    background: var(--accent); color: #2a1300;
+    border: 0; border-radius: 8px;
+    padding: 10px 22px; cursor: pointer;
+  }
+  button:hover { filter: brightness(1.08); }
+  button:disabled { background: #3a332c; color: #7d7064; cursor: default; filter: none; }
+  .help { color: var(--muted); font-size: 13px; text-align: center; }
+  kbd {
+    background: var(--grid); border-radius: 4px;
+    padding: 1px 6px; font-family: inherit; color: var(--text);
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1>DRAGON SNAKE</h1>
+    <div class="scores">
+      <span>Score <b id="score">0</b></span>
+      <span>Fire <b id="fire">0/10</b></span>
+      <span>Best <b id="best">0</b></span>
+    </div>
+  </header>
+
+  <div class="board">
+    <canvas id="game" width="560" height="560"></canvas>
+    <div class="overlay" id="overlay">
+      <h2 id="ov-title">Dragon Snake</h2>
+      <p id="ov-text">Eat flames to grow. After 10 flames your dragon learns to breathe fire. Burn the rocks for +2 each, and don't crash into rocks, walls or yourself.</p>
+      <button id="ov-btn">Start</button>
+    </div>
+  </div>
+
+  <button id="shoot-btn" disabled>Breathe fire</button>
+
+  <div class="help">
+    <kbd>←↑↓→</kbd> / <kbd>WASD</kbd> move · <kbd>F</kbd> / <kbd>Shift</kbd> breathe fire · <kbd>Space</kbd> pause · swipe on touch screens
+  </div>
+
+<script>
+(() => {
+  const GRID = 20;
+  const START_SPEED = 7;           // moves per second
+  const MAX_SPEED = 16;
+  const SPEED_STEP = 0.3;
+  const FIRE_TO_UNLOCK = 10;
+  const ROCK_EVERY = 3;            // a new rock after every N flames eaten
+  const MAX_ROCKS = 12;
+  const ROCK_POINTS = 2;
+  const SHOT_COOLDOWN = 350;       // ms
+  const SHOT_CELLS_PER_TICK = 2;
+  const RESTART_DELAY = 3000;      // ms before a new game starts by itself
+  const SUB = 4;                   // body sub-points per cell (smooth curve)
+  const WAVE_LEN = 6;              // slither wavelength, in cells
+  const WAVE_AMP = 0.17;           // slither amplitude, in cells
+
+  const COLORS = {
+    body: '#2f8f46', bodyDark: '#1c5a2b', belly: '#e0c66a', head: '#3aa555',
+    horn: '#efe2b8', eye: '#ffd23f', wing: 'rgba(150, 40, 40, 0.85)', wingBone: '#5a1616',
+    grid: '#24201b', panel: '#1d1a16',
+  };
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const C = canvas.width / GRID;   // cell size in px
+  const scoreEl = document.getElementById('score');
+  const fireEl = document.getElementById('fire');
+  const bestEl = document.getElementById('best');
+  const overlay = document.getElementById('overlay');
+  const ovTitle = document.getElementById('ov-title');
+  const ovText = document.getElementById('ov-text');
+  const ovBtn = document.getElementById('ov-btn');
+  const shootBtn = document.getElementById('shoot-btn');
+
+  const DIRS = {
+    up: { x: 0, y: -1 }, down: { x: 0, y: 1 },
+    left: { x: -1, y: 0 }, right: { x: 1, y: 0 },
+  };
+  const KEYMAP = {
+    ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down',
+    ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
+  };
+
+  let snake, prevSnake, dir, queue, food, rocks, shots, particles, toast;
+  let score, fireEaten, speed, moves, state = 'idle', lastStep = 0, lastShot = 0, lastFrame = 0, restartAt = 0;
+  let best = 0;
+  try { best = Number(localStorage.getItem('dragon-snake-best')) || 0; } catch (e) {}
+  bestEl.textContent = best;
+
+  const same = (a, b) => a.x === b.x && a.y === b.y;
+  const occupied = (x, y, list) => list.some(p => p.x === x && p.y === y);
+  const canShoot = () => fireEaten >= FIRE_TO_UNLOCK;
+
+  function reset() {
+    const mid = Math.floor(GRID / 2);
+    snake = [{ x: mid, y: mid }, { x: mid - 1, y: mid }, { x: mid - 2, y: mid }, { x: mid - 3, y: mid }];
+    prevSnake = snake.map(s => ({ x: s.x, y: s.y }));
+    moves = 0;
+    dir = DIRS.right;
+    queue = [];
+    rocks = [];
+    shots = [];
+    particles = [];
+    toast = null;
+    score = 0;
+    fireEaten = 0;
+    speed = START_SPEED;
+    placeFood();
+    updateHud();
+  }
+
+  function freeCells(filter) {
+    const out = [];
+    for (let y = 0; y < GRID; y++)
+      for (let x = 0; x < GRID; x++)
+        if (!occupied(x, y, snake) && !occupied(x, y, rocks) && !(food && food.x === x && food.y === y) &&
+            (!filter || filter(x, y))) out.push({ x, y });
+    return out;
+  }
+
+  function placeFood() {
+    food = null;
+    const free = freeCells();
+    food = free.length ? free[Math.floor(Math.random() * free.length)] : null;
+  }
+
+  function placeRock() {
+    if (rocks.length >= MAX_ROCKS) return;
+    const h = snake[0];
+    // keep rocks away from the head and out of the lane directly ahead
+    const free = freeCells((x, y) => {
+      if (Math.abs(x - h.x) + Math.abs(y - h.y) < 4) return false;
+      for (let k = 1; k <= 6; k++) if (x === h.x + dir.x * k && y === h.y + dir.y * k) return false;
+      return true;
+    });
+    if (!free.length) return;
+    const r = free[Math.floor(Math.random() * free.length)];
+    r.shape = Array.from({ length: 8 }, () => 0.75 + Math.random() * 0.25);
+    rocks.push(r);
+  }
+
+  function updateHud() {
+    scoreEl.textContent = score;
+    if (canShoot()) {
+      fireEl.textContent = 'READY';
+      fireEl.classList.add('ready');
+    } else {
+      fireEl.textContent = `${fireEaten}/${FIRE_TO_UNLOCK}`;
+      fireEl.classList.remove('ready');
+    }
+    shootBtn.disabled = !(canShoot() && state === 'running');
+  }
+
+  function queueDir(name) {
+    const d = DIRS[name];
+    const last = queue.length ? queue[queue.length - 1] : dir;
+    if (same(d, last) || (d.x === -last.x && d.y === -last.y)) return;
+    if (queue.length < 3) queue.push(d);
+  }
+
+  function shoot() {
+    if (state !== 'running' || !canShoot()) return;
+    const now = performance.now();
+    if (now - lastShot < SHOT_COOLDOWN) return;
+    lastShot = now;
+    const h = snake[0];
+    shots.push({ x: h.x, y: h.y, px: h.x, py: h.y, dx: dir.x, dy: dir.y });
+    burst(h.x + dir.x * 0.6, h.y + dir.y * 0.6, 6, ['#ffb21a', '#ff5a1a']);
+  }
+
+  function moveShots() {
+    shots = shots.filter(s => {
+      s.px = s.x; s.py = s.y;
+      for (let k = 0; k < SHOT_CELLS_PER_TICK; k++) {
+        s.x += s.dx; s.y += s.dy;
+        if (s.x < 0 || s.y < 0 || s.x >= GRID || s.y >= GRID) {
+          burst(s.x - s.dx * 0.5, s.y - s.dy * 0.5, 6, ['#ff7a1a', '#ffd23f']);
+          return false;
+        }
+        const i = rocks.findIndex(r => r.x === s.x && r.y === s.y);
+        if (i >= 0) {
+          rocks.splice(i, 1);
+          score += ROCK_POINTS;
+          updateHud();
+          burst(s.x, s.y, 18, ['#ff7a1a', '#ffd23f', '#8d9297', '#5d6166']);
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  function step() {
+    // shots move first so a fireball can clear a rock just ahead of the head
+    moveShots();
+    prevSnake = snake.map(s => ({ x: s.x, y: s.y }));
+
+    if (queue.length) dir = queue.shift();
+    const head = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+    const eating = food && same(head, food);
+    const body = eating ? snake : snake.slice(0, -1);
+
+    if (head.x < 0 || head.y < 0 || head.x >= GRID || head.y >= GRID ||
+        occupied(head.x, head.y, body) || occupied(head.x, head.y, rocks)) {
+      return gameOver();
+    }
+
+    snake.unshift(head);
+    moves += 1;
+    if (eating) {
+      score += 1;
+      fireEaten += 1;
+      speed = Math.min(MAX_SPEED, speed + SPEED_STEP);
+      burst(head.x, head.y, 10, ['#ffb21a', '#ff5a1a', '#fff2a8']);
+      if (fireEaten === FIRE_TO_UNLOCK) {
+        toast = { text: 'FIRE BREATH UNLOCKED! Press F', until: performance.now() + 2500 };
+        burst(head.x, head.y, 30, ['#ffb21a', '#ff5a1a', '#fff2a8']);
+      }
+      if (fireEaten % ROCK_EVERY === 0) placeRock();
+      placeFood();
+      updateHud();
+      if (!food) return gameOver(true);
+    } else {
+      snake.pop();
+    }
+  }
+
+  // ---------- particles ----------
+  function burst(gx, gy, n, colors) {
+    const cx = gx * C + C / 2, cy = gy * C + C / 2;
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, v = 40 + Math.random() * 140;
+      particles.push({
+        x: cx, y: cy, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+        life: 0.4 + Math.random() * 0.4, max: 0.8, size: 2 + Math.random() * 3,
+        color: colors[Math.floor(Math.random() * colors.length)],
+      });
+    }
+  }
+
+  function updateParticles(dt) {
+    particles = particles.filter(p => {
+      p.life -= dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.vx *= 0.92; p.vy *= 0.92;
+      return p.life > 0;
+    });
+  }
+
+  // ---------- drawing ----------
+  function flamePath(r) {
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.bezierCurveTo(r * 0.55, -r * 0.35, r * 0.8, r * 0.2, r * 0.48, r * 0.62);
+    ctx.quadraticCurveTo(0, r * 1.0, -r * 0.48, r * 0.62);
+    ctx.bezierCurveTo(-r * 0.8, r * 0.2, -r * 0.55, -r * 0.35, 0, -r);
+  }
+
+  // flame tip points "up" (−y) before rotation
+  function drawFlame(x, y, r, t, rot = 0) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    const f = 1 + 0.1 * Math.sin(t / 80 + x * 0.3 + y * 0.7);
+    ctx.scale(1 / Math.sqrt(f), f);
+    ctx.shadowColor = '#ff7a00';
+    ctx.shadowBlur = r * 0.9;
+    ctx.fillStyle = '#ff4d1a';
+    flamePath(r); ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.translate(0, r * 0.28);
+    ctx.fillStyle = '#ffa41a';
+    flamePath(r * 0.62); ctx.fill();
+    ctx.translate(0, r * 0.18);
+    ctx.fillStyle = '#fff2a8';
+    flamePath(r * 0.3); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawRock(r) {
+    const cx = r.x * C + C / 2, cy = r.y * C + C / 2, R = C * 0.46;
+    const pts = r.shape.map((k, i) => {
+      const a = (i / r.shape.length) * Math.PI * 2;
+      return [cx + Math.cos(a) * R * k, cy + Math.sin(a) * R * k];
+    });
+    ctx.beginPath();
+    pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath();
+    ctx.fillStyle = '#6b6f73'; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#3c3f42'; ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(cx - R * 0.25, cy - R * 0.3, R * 0.32, R * 0.18, -0.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#90959a'; ctx.fill();
+  }
+
+  const center = s => ({ x: s.x * C + C / 2, y: s.y * C + C / 2 });
+
+  function drawWings(at, toward, t) {
+    const a = Math.atan2(toward.y - at.y, toward.x - at.x);
+    const flap = 0.85 + 0.15 * Math.sin(t / 140);
+    ctx.save();
+    ctx.translate(at.x, at.y);
+    ctx.rotate(a);
+    [1, -1].forEach(s => {
+      ctx.beginPath();
+      ctx.moveTo(C * 0.15, 0);
+      ctx.lineTo(C * 0.25, s * C * 1.15 * flap);
+      ctx.quadraticCurveTo(-C * 0.1, s * C * 0.75 * flap, -C * 0.35, s * C * 0.95 * flap);
+      ctx.quadraticCurveTo(-C * 0.5, s * C * 0.55 * flap, -C * 0.8, s * C * 0.7 * flap);
+      ctx.quadraticCurveTo(-C * 0.6, s * C * 0.3, -C * 0.3, 0);
+      ctx.closePath();
+      ctx.fillStyle = COLORS.wing; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = COLORS.wingBone; ctx.stroke();
+      // wing bones
+      ctx.beginPath();
+      ctx.moveTo(0, 0); ctx.lineTo(-C * 0.35, s * C * 0.95 * flap);
+      ctx.moveTo(0, 0); ctx.lineTo(-C * 0.8, s * C * 0.7 * flap);
+      ctx.lineWidth = 1.5; ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  // Smooth body path: glide between cells (p = 0..1 through the current move),
+  // round off corners, then add a side-to-side wave that stays fixed in the world
+  // so the body slides through it like a real snake.
+  function bodyPoints(p) {
+    const n = snake.length;
+    const pos = snake.map((s, i) => {
+      const a = prevSnake[Math.min(i, prevSnake.length - 1)];
+      return { x: (a.x + (s.x - a.x) * p) * C + C / 2, y: (a.y + (s.y - a.y) * p) * C + C / 2 };
+    });
+    let pts = [];
+    for (let i = 0; i < n - 1; i++)
+      for (let k = 0; k < SUB; k++) {
+        const f = k / SUB;
+        pts.push({ x: pos[i].x + (pos[i + 1].x - pos[i].x) * f, y: pos[i].y + (pos[i + 1].y - pos[i].y) * f, u: i + f });
+      }
+    pts.push({ x: pos[n - 1].x, y: pos[n - 1].y, u: n - 1 });
+
+    for (let pass = 0; pass < 3; pass++) {
+      const src = pts;
+      pts = src.map((q, j) => (j === 0 || j === src.length - 1) ? q : {
+        x: (src[j - 1].x + 2 * q.x + src[j + 1].x) / 4,
+        y: (src[j - 1].y + 2 * q.y + src[j + 1].y) / 4,
+        u: q.u,
+      });
+    }
+
+    const travelled = moves + p;
+    return pts.map((q, j) => {
+      const a = pts[Math.max(0, j - 1)], b = pts[Math.min(pts.length - 1, j + 1)];
+      const tx = a.x - b.x, ty = a.y - b.y, len = Math.hypot(tx, ty) || 1;
+      const amp = C * WAVE_AMP * Math.min(1, q.u / 1.5);   // head stays steady
+      const off = amp * Math.sin(((travelled - q.u) / WAVE_LEN) * Math.PI * 2);
+      return { x: q.x - (ty / len) * off, y: q.y + (tx / len) * off, u: q.u };
+    });
+  }
+
+  function drawDragon(t, p) {
+    const pts = bodyPoints(p);
+    const n = snake.length, L = pts.length;
+    const rad = u => C * (0.4 - 0.2 * (u / Math.max(n - 1, 1)));
+
+    if (n > 2) drawWings(pts[Math.min(SUB, L - 1)], pts[Math.max(0, SUB - 2)], t);
+
+    // tail spade
+    if (L > 1) {
+      const a = pts[L - 1], b = pts[L - 2];
+      const ang = Math.atan2(a.y - b.y, a.x - b.x);
+      ctx.save();
+      ctx.translate(a.x, a.y); ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(C * 0.75, 0);
+      ctx.lineTo(C * 0.25, -C * 0.28);
+      ctx.lineTo(C * 0.05, 0);
+      ctx.lineTo(C * 0.25, C * 0.28);
+      ctx.closePath();
+      ctx.fillStyle = COLORS.bodyDark; ctx.fill();
+      ctx.restore();
+    }
+
+    ctx.lineCap = 'round';
+    // body outline, body, belly
+    [[COLORS.bodyDark, 1.18], [COLORS.body, 1], [COLORS.belly, 0.38]].forEach(([col, k]) => {
+      ctx.strokeStyle = col;
+      for (let j = L - 1; j > 0; j--) {
+        ctx.lineWidth = (rad(pts[j].u) + rad(pts[j - 1].u)) * k;
+        ctx.beginPath();
+        ctx.moveTo(pts[j].x, pts[j].y);
+        ctx.lineTo(pts[j - 1].x, pts[j - 1].y);
+        ctx.stroke();
+      }
+    });
+
+    // back spikes, one per cell
+    ctx.fillStyle = COLORS.bodyDark;
+    for (let j = SUB; j < L; j += SUB) {
+      const a = Math.atan2(pts[j - 1].y - pts[j].y, pts[j - 1].x - pts[j].x);
+      const s = rad(pts[j].u);
+      ctx.save();
+      ctx.translate(pts[j].x, pts[j].y); ctx.rotate(a);
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.9, 0);
+      ctx.lineTo(-s * 0.1, -s * 0.32);
+      ctx.lineTo(s * 0.15, 0);
+      ctx.lineTo(-s * 0.1, s * 0.32);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // head turns smoothly: aim it along the first stretch of the body
+    const back = pts[Math.min(2, L - 1)];
+    drawHead(pts[0], Math.atan2(pts[0].y - back.y, pts[0].x - back.x), t);
+  }
+
+  function drawHead(p, ang, t) {
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(ang);
+
+    // horns
+    ctx.fillStyle = COLORS.horn;
+    [1, -1].forEach(s => {
+      ctx.beginPath();
+      ctx.moveTo(-C * 0.05, s * C * 0.12);
+      ctx.quadraticCurveTo(-C * 0.45, s * C * 0.25, -C * 0.7, s * C * 0.45);
+      ctx.quadraticCurveTo(-C * 0.4, s * C * 0.12, -C * 0.2, s * C * 0.02);
+      ctx.closePath();
+      ctx.fill();
+    });
+
+    // head + snout
+    ctx.fillStyle = COLORS.bodyDark;
+    ctx.beginPath(); ctx.ellipse(C * 0.02, 0, C * 0.5, C * 0.4, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = COLORS.head;
+    ctx.beginPath(); ctx.ellipse(C * 0.02, 0, C * 0.46, C * 0.36, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(C * 0.4, 0, C * 0.24, C * 0.25, 0, 0, Math.PI * 2); ctx.fill();
+
+    // nostrils
+    ctx.fillStyle = '#123a1c';
+    [1, -1].forEach(s => { ctx.beginPath(); ctx.arc(C * 0.55, s * C * 0.1, C * 0.04, 0, Math.PI * 2); ctx.fill(); });
+
+    // eyes
+    [1, -1].forEach(s => {
+      ctx.fillStyle = COLORS.eye;
+      ctx.beginPath(); ctx.ellipse(C * 0.08, s * C * 0.2, C * 0.11, C * 0.08, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#111';
+      ctx.beginPath(); ctx.ellipse(C * 0.1, s * C * 0.2, C * 0.025, C * 0.07, 0, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.restore();
+
+    // ember flicker at the mouth once fire breath is unlocked
+    if (canShoot() && Math.sin(t / 200) > 0.3) {
+      drawFlame(p.x + Math.cos(ang) * C * 0.75, p.y + Math.sin(ang) * C * 0.75, C * 0.18, t, ang - Math.PI / 2);
+    }
+  }
+
+  function draw(t) {
+    ctx.fillStyle = COLORS.panel;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = COLORS.grid;
+    for (let y = 0; y < GRID; y++)
+      for (let x = (y % 2); x < GRID; x += 2)
+        ctx.fillRect(x * C, y * C, C, C);
+
+    rocks.forEach(drawRock);
+    if (food) drawFlame(food.x * C + C / 2, food.y * C + C / 2 + C * 0.05, C * 0.4, t);
+    // progress through the current move, for smooth gliding between cells
+    const p = state === 'running' ? Math.min(1, (t - lastStep) * speed / 1000) : 1;
+    drawDragon(t, p);
+
+    shots.forEach(s => {
+      const ang = Math.atan2(s.dy, s.dx);
+      const x = s.px + (s.x - s.px) * p, y = s.py + (s.y - s.py) * p;
+      drawFlame(x * C + C / 2, y * C + C / 2, C * 0.42, t, ang - Math.PI / 2);
+    });
+
+    particles.forEach(p => {
+      ctx.globalAlpha = Math.max(0, p.life / p.max);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    });
+    ctx.globalAlpha = 1;
+
+    if (toast && t < toast.until) {
+      ctx.font = `bold ${Math.round(C * 0.7)}px Arial`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      const w = ctx.measureText(toast.text).width + C;
+      ctx.fillRect(canvas.width / 2 - w / 2, C * 0.6, w, C * 1.2);
+      ctx.fillStyle = '#ffb21a';
+      ctx.fillText(toast.text, canvas.width / 2, C * 1.45);
+    }
+  }
+
+  // ---------- loop & state ----------
+  function frame(t) {
+    const dt = Math.min(0.05, (t - lastFrame) / 1000 || 0);
+    lastFrame = t;
+    if (state === 'over') {
+      const left = Math.ceil((restartAt - t) / 1000);
+      if (left <= 0) start();
+      else ovBtn.textContent = `Play again (${left})`;
+    }
+    if (state === 'running' && t - lastStep >= 1000 / speed) {
+      lastStep = t;
+      step();
+    }
+    updateParticles(dt);
+    draw(t);
+    requestAnimationFrame(frame);
+  }
+
+  function start() {
+    if (state !== 'paused') reset();
+    state = 'running';
+    overlay.classList.add('hidden');
+    lastStep = performance.now();
+    updateHud();
+  }
+
+  function pause() {
+    if (state !== 'running') return;
+    state = 'paused';
+    updateHud();
+    showOverlay('Paused', 'Press Space or tap Resume to continue.', 'Resume');
+  }
+
+  function gameOver(won) {
+    state = 'over';
+    restartAt = performance.now() + RESTART_DELAY;
+    updateHud();
+    if (score > best) {
+      best = score;
+      bestEl.textContent = best;
+      try { localStorage.setItem('dragon-snake-best', String(best)); } catch (e) {}
+    }
+    showOverlay(won ? 'You win!' : 'Game over', `Score: ${score} · Flames eaten: ${fireEaten} · New game starting…`, 'Play again');
+  }
+
+  function showOverlay(title, text, btn) {
+    ovTitle.textContent = title;
+    ovText.textContent = text;
+    ovBtn.textContent = btn;
+    overlay.classList.remove('hidden');
+  }
+
+  // ---------- input ----------
+  document.addEventListener('keydown', e => {
+    const name = KEYMAP[e.code];
+    if (name) {
+      e.preventDefault();
+      if (state === 'running') queueDir(name);
+      return;
+    }
+    if (e.code === 'KeyF' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      e.preventDefault();
+      shoot();
+      return;
+    }
+    if (e.code === 'Space' || e.code === 'Enter') {
+      e.preventDefault();
+      if (state === 'running') pause();
+      else start();
+    }
+  });
+
+  ovBtn.addEventListener('click', start);
+  shootBtn.addEventListener('click', shoot);
+
+  let touchStart = null;
+  canvas.addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    touchStart = { x: t.clientX, y: t.clientY };
+  }, { passive: true });
+  canvas.addEventListener('touchend', e => {
+    if (!touchStart || state !== 'running') return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - touchStart.x, dy = t.clientY - touchStart.y;
+    touchStart = null;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 20) { shoot(); return; }   // tap = breathe fire
+    queueDir(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up'));
+  });
+
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+
+  reset();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
