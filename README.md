@@ -2,11 +2,13 @@
 
 A snake game where the snake is a dragon. Eat flames to grow, unlock fire breath after 10 flames, and burn rocks for bonus points.
 
+**▶ [Play it in your browser](https://buyung-baniql.github.io/snake/)**
+
 ![Dragon Snake gameplay: the dragon breathing a fireball near rocks and a flame](docs/screenshot.jpg)
 
 ## Play
 
-Open `index.html` in any modern browser. It's a single file with no build step and no dependencies.
+Play online at **https://buyung-baniql.github.io/snake/**, or open `index.html` in any modern browser. It's a single file with no build step and no dependencies.
 
 ## Controls
 
